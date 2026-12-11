@@ -687,6 +687,7 @@ static ssize_t ramtron_bwrite(FAR struct mtd_dev_s *dev,
         }
 
       startblock++;
+      buffer += (1 << priv->pageshift);
     }
 
   ramtron_unlock(priv->dev);
@@ -738,6 +739,8 @@ static ssize_t ramtron_bwrite_chunked(FAR struct mtd_dev_s *dev,
 
           newstartblock++;
         }
+
+      buffer += (1 << priv->pageshift);
     }
 
 out:
@@ -866,7 +869,7 @@ static int ramtron_ioctl(FAR struct mtd_dev_s *dev,
           if (info != NULL)
             {
               info->numsectors  = priv->nsectors *
-                                  (priv->sectorshift - priv->pageshift);
+                                  (1UL << (priv->sectorshift - priv->pageshift));
               info->sectorsize  = 1 << priv->pageshift;
               info->startsector = 0;
               info->parent[0]   = '\0';
