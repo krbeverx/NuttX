@@ -53,6 +53,8 @@
 #include <nuttx/fs/ioctl.h>
 #include <nuttx/spi/spi.h>
 #include <nuttx/mtd/mtd.h>
+#include <nuttx/mtd/ramtron.h>
+#include <nuttx/irq.h>
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -147,6 +149,8 @@ struct ramtron_dev_s
   uint32_t npages;
   uint32_t speed;                          /* Overridable via ioctl */
   FAR const struct ramtron_parts_s *part;  /* Part instance */
+
+  struct ramtron_stats_s stats;
 };
 
 /****************************************************************************
@@ -613,6 +617,38 @@ static inline int ramtron_pagewrite(struct ramtron_dev_s *priv,
 }
 
 /****************************************************************************
+ * Name: ramtron_count_bwrite
+ ****************************************************************************/
+
+
+static void ramtron_count_bwrite(
+    FAR struct ramtron_dev_s *priv,
+    size_t nblocks)
+{
+  irqstate_t flags = enter_critical_section();
+
+  priv->stats.bwrite_calls++;
+  priv->stats.bwrite_blocks += nblocks;
+
+  if (nblocks == 1)
+    {
+      priv->stats.bwrite_single_calls++;
+    }
+  else if (nblocks > 1)
+    {
+      priv->stats.bwrite_multi_calls++;
+    }
+
+  if (nblocks > priv->stats.bwrite_max_blocks)
+    {
+      priv->stats.bwrite_max_blocks = nblocks;
+    }
+
+  leave_critical_section(flags);
+}
+
+
+/****************************************************************************
  * Name: ramtron_erase
  ****************************************************************************/
 
@@ -620,10 +656,22 @@ static int ramtron_erase(FAR struct mtd_dev_s *dev,
                          off_t startblock,
                          size_t nblocks)
 {
+  FAR struct ramtron_dev_s *priv =
+    (FAR struct ramtron_dev_s *)dev;
+
+  irqstate_t flags = enter_critical_section();
+
+  priv->stats.erase_calls++;
+  priv->stats.erase_blocks += nblocks;
+
+  leave_critical_section(flags);
+
   finfo("startblock: %08lx nblocks: %d\n",
         (unsigned long)startblock,
         (int)nblocks);
+
   finfo("On RAMTRON devices erasing makes no sense, returning as OK\n");
+
   return (int)nblocks;
 }
 
@@ -636,6 +684,15 @@ static ssize_t ramtron_bread(FAR struct mtd_dev_s *dev, off_t startblock,
 {
   FAR struct ramtron_dev_s *priv = (FAR struct ramtron_dev_s *)dev;
   ssize_t nbytes;
+
+  /* Diagnostic counters */
+
+  irqstate_t flags = enter_critical_section();
+
+  priv->stats.bread_calls++;
+  priv->stats.bread_blocks += nblocks;
+
+  leave_critical_section(flags);
 
   finfo("startblock: %08lx nblocks: %d\n", (long)startblock, (int)nblocks);
 
@@ -674,6 +731,8 @@ static ssize_t ramtron_bwrite(FAR struct mtd_dev_s *dev,
 
   finfo("startblock: %08lx nblocks: %d\n", (long)startblock, (int)nblocks);
   DEBUGASSERT(priv != NULL && buffer != NULL);
+
+  ramtron_count_bwrite(priv, nblocks);
 
   /* Lock the SPI bus and write each page to FLASH */
 
@@ -715,6 +774,8 @@ static ssize_t ramtron_bwrite_chunked(FAR struct mtd_dev_s *dev,
 
   DEBUGASSERT(priv != NULL && priv->part != NULL && buffer != NULL);
   part = priv->part;
+
+  ramtron_count_bwrite(priv, nblocks);
 
   writesplits   = (1 << priv->pageshift) / part->chunksize;
   newstartblock = startblock * writesplits;
@@ -786,6 +847,13 @@ static ssize_t ramtron_read(FAR struct mtd_dev_s *dev,
                             FAR uint8_t *buffer)
 {
   FAR struct ramtron_dev_s *priv = (FAR struct ramtron_dev_s *)dev;
+
+  irqstate_t flags = enter_critical_section();
+
+  priv->stats.read_calls++;
+  priv->stats.read_bytes += nbytes;
+
+  leave_critical_section(flags);
 
   finfo("offset: %08lx nbytes: %d\n", (long)offset, (int)nbytes);
 
@@ -896,6 +964,24 @@ static int ramtron_ioctl(FAR struct mtd_dev_s *dev,
         }
         break;
 #endif
+
+      case MTDIOC_RAMTRON_STATS:
+        {
+          FAR struct ramtron_stats_s *stats =
+            (FAR struct ramtron_stats_s *)((uintptr_t)arg);
+
+          if (stats != NULL)
+            {
+              irqstate_t flags = enter_critical_section();
+
+              *stats = priv->stats;
+
+              leave_critical_section(flags);
+
+              ret = OK;
+            }
+        }
+        break;
 
       default:
         ret = -ENOTTY; /* Bad command */
